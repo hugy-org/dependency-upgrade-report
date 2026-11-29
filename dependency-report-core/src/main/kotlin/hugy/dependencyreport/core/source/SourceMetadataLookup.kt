@@ -1,10 +1,11 @@
 package hugy.dependencyreport.core.source
 
 import hugy.dependencyreport.core.config.InferenceConfig
+import hugy.dependencyreport.core.http.readText
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
-import java.net.http.HttpResponse
+import java.time.Duration
 
 sealed interface MetadataLookupResult {
     data class Success(
@@ -24,7 +25,7 @@ interface SourceMetadataLookup {
 
 class HttpSourceMetadataLookup(
     private val inferenceConfig: InferenceConfig,
-    private val httpClient: HttpClient = HttpClient.newHttpClient(),
+    private val httpClient: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(),
 ) : SourceMetadataLookup {
     override fun fetchMavenPom(module: String, version: String): MetadataLookupResult {
         val group = module.substringBefore(':')
@@ -41,7 +42,7 @@ class HttpSourceMetadataLookup(
                 .header("Accept", "application/xml, text/xml, text/plain")
                 .header("User-Agent", "dependency-upgrade-report")
                 .build()
-            val response = httpClient.send(request, HttpResponse.BodyHandlers.ofString())
+            val response = httpClient.readText(request)
             if (response.statusCode() !in 200..299) {
                 MetadataLookupResult.Failure(url, "HTTP ${response.statusCode()}")
             } else {

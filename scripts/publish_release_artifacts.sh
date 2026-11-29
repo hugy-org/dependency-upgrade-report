@@ -20,6 +20,17 @@ fi
 
 cd "${REPO_ROOT}"
 
+if ! git diff --quiet HEAD --; then
+  echo "ERROR: Commit tracked changes before building release assets." >&2
+  exit 1
+fi
+
+if git show-ref --verify --quiet "refs/tags/${TAG}" &&
+  [ "$(git rev-parse "refs/tags/${TAG}^{commit}")" != "$(git rev-parse HEAD)" ]; then
+  echo "ERROR: Tag ${TAG} points to a different commit. Use a new version and tag." >&2
+  exit 1
+fi
+
 ./gradlew :dependency-report-cli:installDist
 
 ARTIFACT_DIR="${REPO_ROOT}/dependency-report-cli/build/install"
@@ -43,7 +54,7 @@ if [ ! -f "${CHECKSUM_FILE}" ]; then
   exit 1
 fi
 
-if git rev-parse "${TAG}" >/dev/null 2>&1; then
+if git show-ref --verify --quiet "refs/tags/${TAG}"; then
   echo "Tag ${TAG} already exists locally."
 else
   git tag -a "${TAG}" -m "Release ${TAG}"
@@ -53,18 +64,13 @@ fi
 git push origin "refs/tags/${TAG}"
 
 if gh release view "${TAG}" >/dev/null 2>&1; then
-  echo "GitHub Release ${TAG} already exists."
+  gh release upload "${TAG}" "${ZIP_FILE}" "${CHECKSUM_FILE}"
 else
-  gh release create "${TAG}" \
+  gh release create "${TAG}" "${ZIP_FILE}" "${CHECKSUM_FILE}" \
     --title "${TAG}" \
+    --verify-tag \
     --generate-notes
-  echo "Created GitHub Release ${TAG}."
 fi
-
-gh release upload "${TAG}" \
-  "${ZIP_FILE}" \
-  "${CHECKSUM_FILE}" \
-  --clobber
 
 echo "Published ${TAG} end to end."
 echo "Uploaded release artifacts for ${TAG}:"

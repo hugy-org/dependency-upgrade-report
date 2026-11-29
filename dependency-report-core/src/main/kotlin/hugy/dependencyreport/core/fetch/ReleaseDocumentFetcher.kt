@@ -3,6 +3,7 @@ package hugy.dependencyreport.core.fetch
 import tools.jackson.module.kotlin.jacksonObjectMapper
 import hugy.dependencyreport.core.config.FetchConfig
 import hugy.dependencyreport.core.config.GitHubConfig
+import hugy.dependencyreport.core.http.readText
 import hugy.dependencyreport.core.model.FetchedDocument
 import hugy.dependencyreport.core.model.ReleaseSource
 import hugy.dependencyreport.core.model.ReleaseSourceType
@@ -12,6 +13,7 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.time.Duration
 import kotlin.math.min
 
 private val logger = KotlinLogging.logger {}
@@ -32,13 +34,19 @@ class NoopReleaseDocumentFetcher : ReleaseDocumentFetcher {
 class HttpReleaseDocumentFetcher(
     private val githubConfig: GitHubConfig,
     fetchConfig: FetchConfig = FetchConfig(),
-    private val httpClient: HttpClient = HttpClient.newHttpClient(),
+    private val httpClient: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(),
 ) : ReleaseDocumentFetcher {
     private val objectMapper = jacksonObjectMapper()
     private val contentLimiter = DocumentContentLimiter(fetchConfig.maxDocumentContentChars)
     private val contextSelector = DocumentContextSelector(fetchConfig.maxDocumentContentChars)
     private val maxRedirects = 5
-    private val githubApiBasePrefix = githubConfig.apiBaseUrl.trimEnd('/')
+    private val githubApiBaseUri by lazy { URI.create(githubConfig.apiBaseUrl).normalize() }
+
+    init {
+        require(githubConfig.token.isNullOrBlank() || httpClient.followRedirects() == HttpClient.Redirect.NEVER) {
+            "A GitHub token requires an HTTP client with automatic redirects disabled"
+        }
+    }
 
     override fun fetch(request: ReleaseFetchRequest): FetchResult {
         logger.info {
@@ -104,7 +112,7 @@ class HttpReleaseDocumentFetcher(
             var page = 1
 
             while (scanned < githubConfig.maxScanReleases) {
-                val apiUrl = "${githubConfig.apiBaseUrl}/repos/$repository/releases?per_page=$perPage&page=$page"
+                val apiUrl = "${githubConfig.apiBaseUrl.trimEnd('/')}/repos/$repository/releases?per_page=$perPage&page=$page"
                 val response = sendTextRequest(apiUrl)
                 if (response.statusCode() !in 200..299) {
                     logger.warn { "GitHub releases request failed with HTTP ${response.statusCode()} for $apiUrl" }
@@ -276,7 +284,7 @@ class HttpReleaseDocumentFetcher(
 
     private fun baseRequest(url: String): HttpRequest {
         val targetUri = URI.create(url)
-        val builder = HttpRequest.newBuilder(URI.create(url))
+        val builder = HttpRequest.newBuilder(targetUri)
             .GET()
             .header("Accept", "application/vnd.github+json, text/plain, text/html")
             .header("User-Agent", "dependency-upgrade-report")
@@ -313,7 +321,7 @@ class HttpReleaseDocumentFetcher(
     }
 
     private fun sendTextRequest(url: String, redirectCount: Int = 0): HttpResponse<String> {
-        val response = httpClient.send(baseRequest(url), HttpResponse.BodyHandlers.ofString())
+        val response = httpClient.readText(baseRequest(url))
         if (response.statusCode() !in 300..399) {
             return response
         }
@@ -328,6 +336,15 @@ class HttpReleaseDocumentFetcher(
     }
 
     private fun shouldAttachGitHubToken(targetUri: URI): Boolean {
-        return targetUri.toString().startsWith(githubApiBasePrefix)
+        val apiUri = githubApiBaseUri
+        val apiPath = apiUri.rawPath?.trimEnd('/') ?: return false
+        val targetPath = targetUri.normalize().rawPath
+        return targetUri.scheme.equals(apiUri.scheme, ignoreCase = true) &&
+            targetUri.host.equals(apiUri.host, ignoreCase = true) &&
+            effectivePort(targetUri) == effectivePort(apiUri) &&
+            (targetPath == apiPath || targetPath.startsWith("$apiPath/"))
     }
+
+    private fun effectivePort(uri: URI): Int =
+        if (uri.port != -1) uri.port else if (uri.scheme.equals("https", ignoreCase = true)) 443 else 80
 }

@@ -1,0 +1,4 @@
+inference:
+  enabled: false
+llm:
+  mode: static

@@ -331,12 +331,14 @@ The installed binary is:
 
 - `dependency-report-cli/build/install/dependency-report/bin/dependency-report`
 
+Run the offline sample with `bash test.sh`. It writes reports under `build/dependency-report-smoke/`.
+
 ## Releases
 
 This repository includes an end-to-end release helper:
 
 ```bash
-scripts/publish_release_artifacts.sh 0.1.0
+scripts/publish_release_artifacts.sh 0.1.1
 ```
 
 It will:
@@ -344,10 +346,12 @@ It will:
 1. build `installDist`
 2. package the CLI into a zip
 3. generate a SHA-256 checksum file
-4. create the local git tag if needed
+4. tag the current commit if needed
 5. push the tag
 6. create the GitHub Release if needed
-7. upload or replace the release assets
+7. upload the release assets
+
+Commit tracked changes before packaging. Use a fresh version and tag for each release.
 
 Expected published assets:
 

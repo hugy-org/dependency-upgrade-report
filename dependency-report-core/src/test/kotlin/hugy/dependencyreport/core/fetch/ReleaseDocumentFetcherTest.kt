@@ -3,17 +3,25 @@ package hugy.dependencyreport.core.fetch
 import com.sun.net.httpserver.HttpServer
 import hugy.dependencyreport.core.config.FetchConfig
 import hugy.dependencyreport.core.config.GitHubConfig
+import hugy.dependencyreport.core.http.readText
 import hugy.dependencyreport.core.model.ReleaseSource
 import hugy.dependencyreport.core.model.ReleaseSourceType
 import hugy.dependencyreport.core.model.UpgradeKind
 import hugy.dependencyreport.core.model.UpgradeTarget
 import hugy.dependencyreport.core.model.VersionAliasChange
 import java.net.InetSocketAddress
+import java.net.URI
 import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpTimeoutException
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class ReleaseDocumentFetcherTest {
@@ -166,11 +174,12 @@ class ReleaseDocumentFetcherTest {
     }
 
     @Test
-    fun `github token is not attached to explicit changelog urls or cross host redirects`() {
+    fun `github token stays within the configured API path and origin across redirects`() {
         var initialAuthorization: String? = null
+        var siblingPathAuthorization: String? = null
         var redirectedAuthorization: String? = null
         secondServer = HttpServer.create(InetSocketAddress(0), 0).apply {
-            createContext("/raw") { exchange ->
+            createContext("/api/raw") { exchange ->
                 redirectedAuthorization = exchange.requestHeaders.getFirst("Authorization")
                 val markdown = "## 1.1.0\nRedirected changelog."
                 exchange.sendResponseHeaders(200, markdown.toByteArray().size.toLong())
@@ -179,9 +188,15 @@ class ReleaseDocumentFetcherTest {
             start()
         }
         server = HttpServer.create(InetSocketAddress(0), 0).apply {
-            createContext("/redirect") { exchange ->
+            createContext("/api/redirect") { exchange ->
                 initialAuthorization = exchange.requestHeaders.getFirst("Authorization")
-                exchange.responseHeaders.add("Location", "http://localhost:${secondServer!!.address.port}/raw")
+                exchange.responseHeaders.add("Location", "/api-other")
+                exchange.sendResponseHeaders(302, -1)
+                exchange.close()
+            }
+            createContext("/api-other") { exchange ->
+                siblingPathAuthorization = exchange.requestHeaders.getFirst("Authorization")
+                exchange.responseHeaders.add("Location", "http://localhost:${secondServer!!.address.port}/api/raw")
                 exchange.sendResponseHeaders(302, -1)
                 exchange.close()
             }
@@ -202,7 +217,7 @@ class ReleaseDocumentFetcherTest {
                 source = ReleaseSource(
                     type = ReleaseSourceType.EXPLICIT_CHANGELOG_URL,
                     displayName = "Redirected changelog",
-                    sourceUrl = "http://localhost:${server!!.address.port}/redirect",
+                    sourceUrl = "http://localhost:${server!!.address.port}/api/redirect",
                 ),
                 target = UpgradeTarget(
                     change = VersionAliasChange(
@@ -217,8 +232,39 @@ class ReleaseDocumentFetcherTest {
         )
 
         assertTrue(result is FetchResult.Success)
-        assertEquals(null, initialAuthorization)
+        assertEquals("Bearer secret-token", initialAuthorization)
+        assertEquals(null, siblingPathAuthorization)
         assertEquals(null, redirectedAuthorization)
+    }
+
+    @Test
+    fun `request deadline includes downloading the response body`() {
+        val bodyStarted = CountDownLatch(1)
+        val finishResponse = CountDownLatch(1)
+        server = HttpServer.create(InetSocketAddress(0), 0).apply {
+            createContext("/changelog") { exchange ->
+                exchange.sendResponseHeaders(200, 2)
+                exchange.responseBody.use { body ->
+                    body.write(65)
+                    body.flush()
+                    bodyStarted.countDown()
+                    if (finishResponse.await(10, TimeUnit.SECONDS)) {
+                        body.write(66)
+                    }
+                }
+            }
+            start()
+        }
+
+        val request = HttpRequest.newBuilder(URI.create("http://localhost:${server!!.address.port}/changelog")).build()
+        try {
+            assertFailsWith<HttpTimeoutException> {
+                HttpClient.newHttpClient().readText(request, Duration.ofSeconds(2))
+            }
+            assertEquals(0L, bodyStarted.count)
+        } finally {
+            finishResponse.countDown()
+        }
     }
 
     @Test

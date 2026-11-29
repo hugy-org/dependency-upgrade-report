@@ -125,15 +125,15 @@ class OpenRouterReportGenerator(
     private fun extractMessageContent(message: OpenRouterMessage): String? {
         val contentNode = message.content
         if (contentNode != null && !contentNode.isNull) {
-            if (contentNode.isTextual) {
+            if (contentNode.isString) {
                 return contentNode.asString().takeIf { it.isNotBlank() }
             }
             if (contentNode.isArray) {
                 val text = contentNode.mapNotNull { node ->
                     when {
-                        node.isTextual -> node.asString()
-                        node.isObject && node.path("text").isTextual -> node.path("text").asString()
-                        node.isObject && node.path("content").isTextual -> node.path("content").asString()
+                        node.isString -> node.asString()
+                        node.isObject && node.path("text").isString -> node.path("text").asString()
+                        node.isObject && node.path("content").isString -> node.path("content").asString()
                         else -> null
                     }
                 }.joinToString("\n").trim()
